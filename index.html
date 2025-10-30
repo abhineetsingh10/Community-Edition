@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AXL Usage & Progress — Community Edition</title>
+  <script src="https://unpkg.com/d3@7"></script>
+  <style>
+    :root{
+      --bg:#f8fafc; --panel:#ffffff; --ink:#0f172a; --muted:#475569; --rule:#e2e8f0; --accent:#2563eb;
+    }
+    html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:Inter,system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif;}
+    .container{max-width:1400px;margin:0 auto;padding:18px 20px 60px;}
+    header{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px}
+    .title{font-weight:800;letter-spacing:.3px;font-size:24px;color:var(--accent)}
+    .filters{display:flex;gap:8px;flex-wrap:wrap}
+    select{background:#f1f5f9;color:var(--ink);border:1px solid var(--rule);border-radius:10px;padding:10px 12px;min-width:160px;font-size:14px}
+    .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:12px}
+    .card{background:var(--panel);border:1px solid var(--rule);border-radius:14px;padding:14px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+    .kpi{display:flex;flex-direction:column;gap:4px}
+    .kpi .label{font-size:13px;color:var(--muted)}
+    .kpi .value{font-weight:800;font-size:26px;color:var(--ink)}
+    table{border-collapse:collapse;width:100%;margin-top:12px}
+    th,td{border:1px solid var(--rule);padding:6px 8px;text-align:center;font-size:13px}
+    th{background:#f1f5f9;color:var(--muted)}
+    td{background:#fff}
+    tfoot th{background:#e2e8f0;font-weight:700;color:var(--ink)}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title">AXL Usage & Progress — Community Edition</div>
+      <div class="filters">
+        <select id="districtFilter"></select>
+        <select id="cohortFilter"></select>
+        <select id="languageFilter"></select>
+      </div>
+    </header>
+
+    <section class="grid" id="kpis">
+      <div class="card kpi" style="grid-column: span 2;">
+        <div class="label">Total Users</div>
+        <div class="value" id="kpiUsers">–</div>
+      </div>
+      <div class="card kpi" style="grid-column: span 2;">
+        <div class="label">Total Districts</div>
+        <div class="value" id="kpiDistricts">–</div>
+      </div>
+      <div class="card kpi" style="grid-column: span 2;">
+        <div class="label">Total Cohorts</div>
+        <div class="value" id="kpiCohorts">–</div>
+      </div>
+      <div class="card kpi" style="grid-column: span 3;">
+        <div class="label">Users w/o Discovery Completion</div>
+        <div class="value" id="kpiNoDiscovery">–</div>
+      </div>
+      <div class="card kpi" style="grid-column: span 3;">
+        <div class="label">Active Days (unique)</div>
+        <div class="value" id="kpiActiveDays">–</div>
+      </div>
+    </section>
+
+    <div class="grid">
+      <div class="card" style="grid-column: span 12;">
+        <div class="label">Daily Unique Users</div>
+        <div id="dailyChart" style="height:400px"></div>
+      </div>
+    </div>
+
+    <section class="grid" style="margin-top:12px;">
+      <div class="card" style="grid-column: span 12;">
+        <div class="label">Start & Current Milestone</div>
+        <div style="overflow-x:auto">
+          <table id="matrixTable"></table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+<script>
+(async function(){
+  const FILES = {
+    progress: 'progress_summary.csv',
+    dailyPreferred: 'usage_daily_dcl.csv',
+    dailyFallback: 'usage_daily.csv'
+  };
+
+  const parseDate = d3.timeParse('%Y-%m-%d');
+  const uniq = a => Array.from(new Set(a));
+  const colorBlue = '#2563eb';
+
+  async function loadCsvSafe(f,row){ try { return await d3.csv(f,row); } catch { return null; } }
+  const progress = await loadCsvSafe(FILES.progress,d=>d);
+  if(!progress){ alert('progress_summary.csv missing'); return; }
+
+  let daily = await loadCsvSafe(FILES.dailyPreferred,d => ({
+    Date: parseDate(d.Date),
+    District: d.District,
+    Cohort: d.Cohort,
+    Language: d.Language,
+    UniqueUsers: +d.UniqueUsers || 0
+  }));
+  let isFilterAware = true;
+  if(!daily || !daily.length){
+    isFilterAware = false;
+    daily = await loadCsvSafe(FILES.dailyFallback,d => ({
+      Date: parseDate(d.Date),
+      District: 'All',
+      Cohort: 'All',
+      Language: 'All',
+      UniqueUsers: +d.UniqueUsers || 0
+    }));
+  }
+
+  const districtSel = d3.select('#districtFilter'),
+        cohortSel   = d3.select('#cohortFilter'),
+        langSel     = d3.select('#languageFilter');
+
+  const districts = ['All', ...uniq(progress.map(d=>d.District))],
+        cohorts   = ['All', ...uniq(progress.map(d=>d.Cohort))],
+        langs     = ['All', ...uniq(progress.map(d=>d.Language))];
+
+  function fill(sel,opts,lbl){
+    sel.selectAll('option').data(opts).join('option')
+      .attr('value',d=>d).text(d=>d==='All'?`${lbl}: All`:d);
+  }
+  fill(districtSel,districts,'District');
+  fill(cohortSel,cohorts,'Cohort');
+  fill(langSel,langs,'Language');
+
+  const getF = () => ({
+    D: districtSel.property('value'),
+    C: cohortSel.property('value'),
+    L: langSel.property('value')
+  });
+
+  const filt = a => {
+    const {D,C,L} = getF();
+    return a.filter(d =>
+      (D==='All'||d.District===D) &&
+      (C==='All'||d.Cohort===C) &&
+      (L==='All'||d.Language===L)
+    );
+  };
+
+  // ------- Helpers to ensure chart + KPI use identical aggregation -------
+  function rollupDailyFiltered(){
+    // Filter dataset (or use overall fallback)
+    const df = (isFilterAware ? filt(daily) : daily).filter(d=>d.Date && !isNaN(d.Date));
+    // Sum UniqueUsers by calendar day (after filter)
+    const rolled = Array.from(
+      d3.rollup(df, v => d3.sum(v, x => x.UniqueUsers), d => +d.Date),
+      ([t, users]) => ({ Date: new Date(+t), UniqueUsers: users })
+    ).sort((a,b)=>d3.ascending(a.Date,b.Date));
+    return rolled;
+  }
+
+  function fillMissingDays(series){
+    if(!series.length) return [];
+    const allDays = d3.timeDays(series[0].Date, series[series.length-1].Date);
+    const byTime = new Map(series.map(d=>[+d.Date, d.UniqueUsers]));
+    return allDays.map(day => ({ Date: day, UniqueUsers: byTime.get(+day) || 0 }));
+  }
+
+  // ------------------------------- KPIs ---------------------------------
+  const kpi = (id,v) => document.getElementById(id).textContent = v;
+  function updateKPIs(){
+    const f = filt(progress);
+    kpi('kpiUsers', uniq(f.map(d=>d.UserId)).length);
+    kpi('kpiDistricts', uniq(f.map(d=>d.District)).length);
+    kpi('kpiCohorts', uniq(f.map(d=>d.Cohort)).length);
+    kpi('kpiNoDiscovery', uniq(f.filter(d=>d.StartMilestone==='Discovery Not Completed').map(d=>d.UserId)).length);
+
+    // Active Days (unique) = count of days where aggregated UniqueUsers > 0 after applying filters
+    const rolled = rollupDailyFiltered();
+    const activeDays = rolled.filter(d=>d.UniqueUsers>0).length;
+    kpi('kpiActiveDays', activeDays);
+  }
+
+  // -------------------------- Daily Line Chart --------------------------
+  const svg = d3.select('#dailyChart').append('svg').attr('width','100%').attr('height',400);
+  function renderDaily(){
+    const box = svg.node().getBoundingClientRect();
+    const W = box.width, H = 400;
+    svg.selectAll('*').remove();
+
+    const rolled = rollupDailyFiltered();
+    if(!rolled.length) return;
+
+    const fullData = fillMissingDays(rolled);
+
+    const x = d3.scaleUtc().domain(d3.extent(fullData, d=>d.Date)).range([60, W-30]);
+    const y = d3.scaleLinear().domain([0, d3.max(fullData, d=>d.UniqueUsers)||1]).nice().range([H-50, 30]);
+
+    svg.append('g').attr('transform',`translate(0,${H-50})`).call(d3.axisBottom(x));
+    svg.append('g').attr('transform','translate(60,0)').call(d3.axisLeft(y));
+
+    const line = d3.line().x(d=>x(d.Date)).y(d=>y(d.UniqueUsers));
+    svg.append('path').datum(fullData).attr('fill','none').attr('stroke',colorBlue).attr('stroke-width',2.5).attr('d',line);
+
+    // hover points for quick verification
+    svg.selectAll('circle').data(fullData).join('circle')
+      .attr('cx',d=>x(d.Date)).attr('cy',d=>y(d.UniqueUsers)).attr('r',3).attr('fill',colorBlue)
+      .append('title').text(d=>`${d3.timeFormat('%b %d, %Y')(d.Date)}: ${d.UniqueUsers}`);
+  }
+
+  // ------------------------- Matrix with totals -------------------------
+  const table = d3.select('#matrixTable');
+  function renderMatrix(){
+    const f = filt(progress);
+    const map = new Map();
+    f.forEach(r=>{
+      const s=r.StartMilestone, c=r.CurrentMilestone;
+      if(!map.has(s)) map.set(s,new Map());
+      const row = map.get(s);
+      if(!row.has(c)) row.set(c,new Set());
+      row.get(c).add(r.UserId);
+    });
+    const starts = Array.from(map.keys()).sort();
+    const currents = Array.from(new Set(f.map(d=>d.CurrentMilestone))).sort();
+    table.selectAll('*').remove();
+
+    const thead = table.append('thead').append('tr');
+    thead.append('th').text('Start → Current');
+    currents.forEach(c=>thead.append('th').text(c));
+    thead.append('th').text('Start Total');
+
+    const tbody = table.append('tbody');
+    starts.forEach(s=>{
+      const row = tbody.append('tr');
+      row.append('th').text(s);
+      let rowTotal = 0;
+      currents.forEach(c=>{
+        const val = map.has(s)&&map.get(s).has(c)?map.get(s).get(c).size:0;
+        row.append('td').text(val>0?val:'');
+        rowTotal += val;
+      });
+      row.append('th').text(rowTotal);
+    });
+
+    const tfoot = table.append('tfoot').append('tr');
+    tfoot.append('th').text('Current Milestone');
+    let grandTotal = 0;
+    currents.forEach(c=>{
+      let colTotal = 0;
+      starts.forEach(s=>{ if(map.has(s)&&map.get(s).has(c)) colTotal += map.get(s).get(c).size; });
+      grandTotal += colTotal;
+      tfoot.append('th').text(colTotal);
+    });
+    tfoot.append('th').text(grandTotal);
+  }
+
+  function updateAll(){
+    updateKPIs();
+    renderDaily();
+    renderMatrix();
+  }
+
+  districtSel.on('change', updateAll);
+  cohortSel.on('change', updateAll);
+  langSel.on('change', updateAll);
+  updateAll();
+})();
+</script>
+</body>
+</html>
